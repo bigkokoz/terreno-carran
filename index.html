@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Terreno Carrán — recorrido 360</title>
+<style>
+  :root{ --oro:#ffd480; --verde:#33ff88; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0d0d0d;overflow:hidden;
+            font-family:system-ui,Segoe UI,sans-serif;-webkit-tap-highlight-color:transparent}
+  canvas{display:block}
+
+  /* panel de ayuda (arriba izq) */
+  #info{position:fixed;top:12px;left:12px;z-index:10;color:#eee;background:rgba(0,0,0,.6);
+        padding:10px 14px;border-radius:10px;font-size:13px;max-width:300px;line-height:1.5}
+  #info b{color:var(--oro)}
+  #info kbd{background:#333;border-radius:4px;padding:1px 5px;font-size:12px;border:1px solid #555}
+  #st{display:block;margin-top:6px;color:#9ad}
+
+  /* barra de botones */
+  .btn{background:rgba(20,20,20,.85);color:#eee;border:1px solid #444;border-radius:22px;
+       padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;
+       display:inline-flex;align-items:center;gap:7px;transition:.15s}
+  .btn:hover{background:#2a2a2a;border-color:#666}
+  .btn.on{background:var(--oro);color:#111;border-color:var(--oro)}
+  .btn:disabled{opacity:.4;cursor:default}
+
+  #barra{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:10;
+         display:flex;gap:10px;align-items:center}
+  #play{background:var(--oro);color:#111;border-color:var(--oro);font-size:15px;padding:11px 20px}
+
+  /* menu celular */
+  #menuBtn{display:none;position:fixed;top:12px;right:12px;z-index:12;width:48px;height:48px;
+           border-radius:12px;font-size:22px;padding:0;justify-content:center}
+  #panelMovil{display:none;position:fixed;top:68px;right:12px;z-index:12;flex-direction:column;
+              gap:10px;background:rgba(15,15,15,.95);padding:14px;border-radius:14px;
+              border:1px solid #444;min-width:210px}
+  #panelMovil .btn{width:100%;justify-content:flex-start}
+
+  #err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;color:#ff9a9a;
+       text-align:center;padding:30px;font-size:15px}
+
+  /* en pantallas chicas (celular): ocultar barra inferior y teclas, mostrar menu */
+  @media (max-width:760px){
+    #barra{display:none}
+    #menuBtn{display:inline-flex}
+    #info{max-width:62vw;font-size:12px;padding:8px 10px}
+    .solo-pc{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="info">
+  <b id="ttl">Terreno Carrán</b>
+  <span class="solo-pc"><br><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> caminar · <kbd>Q</kbd>/<kbd>E</kbd> subir/bajar<br>
+  arrastrar = mirar · rueda = acercar · <kbd>Shift</kbd> = rápido</span>
+  <span id="tipMovil" style="display:none"><br>arrastra = mirar · pellizca = acercar · toca un punto = ir ahí</span>
+  <span id="st">Cargando splat…</span>
+</div>
+
+<!-- barra PC -->
+<div id="barra">
+  <button class="btn" id="play" disabled>▶ Recorrido</button>
+  <button class="btn" id="inicio" disabled>⟲ Inicio</button>
+  <button class="btn" id="capas" disabled>👁 Guías</button>
+</div>
+
+<!-- menu celular -->
+<button class="btn" id="menuBtn">☰</button>
+<div id="panelMovil">
+  <button class="btn" id="playM" disabled>▶ Modo recorrido</button>
+  <button class="btn" id="inicioM" disabled>⟲ Volver al inicio</button>
+  <button class="btn" id="capasM" disabled>👁 Mostrar guías</button>
+</div>
+
+<div id="err"></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+  "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.6/build/gaussian-splats-3d.module.js"
+}}
+</script>
+<script type="module">
+  import * as THREE from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
+
+  const st  = document.getElementById('st');
+  const err = document.getElementById('err');
+  const q = new URLSearchParams(location.search);
+
+  // celular por tamaño o por tacto
+  const esMovil = matchMedia('(max-width:760px)').matches || ('ontouchstart' in window);
+  if (esMovil) document.getElementById('tipMovil').style.display='inline';
+
+  const file  = q.get('f') || (esMovil ? 'union_movil.splat' : 'union.splat');
+  const titulo= q.get('t') || 'Terreno Carrán — recorrido';
+  const rutaF = q.get('r') || 'ruta_union.json';
+  const shDeg = Math.max(0, Math.min(3, +(q.get('sh') ?? 0)));
+  document.getElementById('ttl').textContent = titulo;
+
+  const renderer = new THREE.WebGLRenderer({ antialias:true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  const scene  = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.02, 2000);
+  camera.up.set(0, -1, 0);
+  const upMundo = new THREE.Vector3(0, -1, 0);
+  camera.position.set(0, -1, -4);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  window.__v = { camera, controls, scene };
+  controls.target.set(0, 0, 0);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.12;
+  controls.zoomSpeed = 1.2;
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  let paso = 0.1, home = null, dots = null, line = null, start = null, pts = [];
+  let capasVisibles = true, tour = false, tourT = 0, last = performance.now();
+
+  const splats = new GaussianSplats3D.DropInViewer({ sphericalHarmonicsDegree: shDeg, sharedMemoryForWorkers: false });
+  scene.add(splats);
+
+  splats.addSplatScene('./' + file, { showLoadingUI:true, progressiveLoad:false })
+    .then(async () => {
+      await dibujarRuta(rutaF);
+      st.textContent = esMovil ? 'Listo. Toca ☰ para el recorrido.' : 'Listo. Camina con W A S D o aprieta ▶ Recorrido.';
+      if(!esMovil) habilitarCaminar();
+      habilitarBotones();
+    })
+    .catch(e => { st.textContent=''; err.style.display='flex'; err.textContent='No se pudo cargar el splat: '+e; });
+
+  (function loop(){ requestAnimationFrame(loop); pasoTour(); controls.update(); renderer.render(scene, camera); })();
+
+  // --- Ruta: línea + puntos -------------------------------------------------
+  async function dibujarRuta(archivo){
+    let data;
+    try { data = await (await fetch('./'+archivo)).json(); }
+    catch(e){ console.warn('sin ruta:', e); return; }
+    const route = data.route || [];
+    if (route.length < 2) return;
+    pts = route.map(p => new THREE.Vector3(p[0],p[1],p[2]));
+
+    let d=0; for(let i=1;i<pts.length;i++) d+=pts[i].distanceTo(pts[i-1]);
+    paso = d/(pts.length-1);
+
+    const puntoTex = (()=>{
+      const c=document.createElement('canvas'); c.width=c.height=64;
+      const x=c.getContext('2d'); const g=x.createRadialGradient(32,32,0,32,32,32);
+      g.addColorStop(0,'rgba(255,255,255,1)'); g.addColorStop(0.5,'rgba(255,255,255,0.9)');
+      g.addColorStop(1,'rgba(255,255,255,0)');
+      x.fillStyle=g; x.beginPath(); x.arc(32,32,32,0,Math.PI*2); x.fill();
+      return new THREE.CanvasTexture(c);
+    })();
+
+    line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({color:0x33ff88, transparent:true, opacity:0.45, depthTest:false}));
+    line.renderOrder = 999; scene.add(line);
+
+    const arr = new Float32Array(pts.length*3);
+    pts.forEach((p,i)=>{arr[i*3]=p.x;arr[i*3+1]=p.y;arr[i*3+2]=p.z;});
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(arr,3));
+    dots = new THREE.Points(g, new THREE.PointsMaterial({color:0xffd480, size:paso*0.4,
+      sizeAttenuation:true, map:puntoTex, alphaTest:0.25, transparent:true, opacity:0.55,
+      depthWrite:false, depthTest:false}));
+    dots.renderOrder = 1000; scene.add(dots);
+
+    start = new THREE.Mesh(new THREE.SphereGeometry(paso*0.5,16,16),
+      new THREE.MeshBasicMaterial({color:0xff5544, transparent:true, opacity:0.7, depthTest:false}));
+    start.renderOrder = 1001; start.position.copy(pts[0]); scene.add(start);
+
+    if (data.up_mundo) { camera.up.set(...data.up_mundo); upMundo.set(...data.up_mundo); }
+    if (data.mirador && data.mirador.pos && data.mirador.look) {
+      home = { pos:new THREE.Vector3(...data.mirador.pos), look:new THREE.Vector3(...data.mirador.look) };
+    } else {
+      home = { pos:pts[0].clone(), look:pts[1].clone() };
+    }
+    irA(home.pos, home.look);
+
+    // tocar/clic en un punto = ir ahí
+    const ray = new THREE.Raycaster(); ray.params.Points.threshold = paso*0.7;
+    const m = new THREE.Vector2(); let down=null;
+    renderer.domElement.addEventListener('pointerdown', e=>{ down=[e.clientX,e.clientY]; if(tour) pararTour(); });
+    renderer.domElement.addEventListener('pointerup', e=>{
+      if(!down) return; const moved=Math.hypot(e.clientX-down[0],e.clientY-down[1]); down=null;
+      if(moved>6 || !dots) return;
+      m.x=(e.clientX/innerWidth)*2-1; m.y=-(e.clientY/innerHeight)*2+1;
+      ray.setFromCamera(m,camera);
+      const hit=ray.intersectObject(dots);
+      if(hit.length){ const i=hit[0].index; irA(pts[i].clone(), (pts[i+1]||pts[i-1]).clone()); }
+    });
+    addEventListener('keydown', e=>{ if(e.code==='KeyR' && home){ pararTour(); irA(home.pos,home.look);} });
+  }
+
+  function irA(pos, look){ camera.position.copy(pos); controls.target.copy(look); controls.update(); }
+
+  // --- Capas (líneas + puntos) on/off --------------------------------------
+  function toggleCapas(){
+    capasVisibles = !capasVisibles;
+    [line,dots,start].forEach(o=>{ if(o) o.visible = capasVisibles; });
+    const txt = capasVisibles ? '👁 Guías' : '👁 Guías (off)';
+    const txtM= capasVisibles ? '👁 Ocultar guías' : '👁 Mostrar guías';
+    setBtn('capas', txt, capasVisibles); setBtn('capasM', txtM, capasVisibles);
+  }
+
+  // --- Modo recorrido (tour) -----------------------------------------------
+  function pasoTour(){
+    const now=performance.now(), dt=Math.min((now-last)/1000,0.1); last=now;
+    if(!tour || pts.length<2) return;
+    tourT += dt * 1.3;                         // velocidad: ~1.3 puntos por segundo
+    if(tourT >= pts.length-1){ tourT = pts.length-1; pararTour(); irA(home.pos,home.look); return; }
+    const i=Math.floor(tourT), f=tourT-i;
+    const p = pts[i].clone().lerp(pts[Math.min(i+1,pts.length-1)], f);
+    const j = Math.min(pts.length-1, i+3);     // mirar un poco adelante
+    const look = pts[Math.min(j,pts.length-1)].clone();
+    camera.position.lerp(p, 0.25);
+    controls.target.lerp(look, 0.25);
+  }
+  function iniciarTour(){
+    if(pts.length<2) return;
+    tour=true; tourT=0; irA(pts[0].clone(), pts[Math.min(3,pts.length-1)].clone());
+    setBtn('play','⏸ Pausar',true); setBtn('playM','⏸ Pausar recorrido',true);
+  }
+  function pararTour(){
+    tour=false;
+    setBtn('play','▶ Recorrido',false); setBtn('playM','▶ Modo recorrido',false);
+  }
+  function toggleTour(){ tour ? pararTour() : iniciarTour(); }
+
+  // --- Caminar (solo PC) ----------------------------------------------------
+  function habilitarCaminar(){
+    const keys={};
+    addEventListener('keydown', e=>{keys[e.code]=true;});
+    addEventListener('keyup',   e=>{keys[e.code]=false;});
+    const fwd=new THREE.Vector3(),right=new THREE.Vector3(),up=upMundo,mov=new THREE.Vector3();
+    let lt=performance.now();
+    (function step(){
+      const now=performance.now(), dt=Math.min((now-lt)/1000,0.1); lt=now;
+      let v = paso*2.5*dt; if(keys['ShiftLeft']||keys['ShiftRight']) v*=3;
+      const anda = keys['KeyW']||keys['KeyS']||keys['KeyA']||keys['KeyD']||keys['KeyE']||keys['KeyQ'];
+      if(anda && tour) pararTour();
+      fwd.subVectors(controls.target,camera.position).normalize();
+      right.crossVectors(fwd,up).normalize(); mov.set(0,0,0);
+      if(keys['KeyW'])mov.add(fwd); if(keys['KeyS'])mov.sub(fwd);
+      if(keys['KeyD'])mov.add(right); if(keys['KeyA'])mov.sub(right);
+      if(keys['KeyE'])mov.add(up); if(keys['KeyQ'])mov.sub(up);
+      if(mov.lengthSq()>0){ mov.normalize().multiplyScalar(v); camera.position.add(mov); controls.target.add(mov); }
+      requestAnimationFrame(step);
+    })();
+  }
+
+  // --- Botones (PC + celular comparten acciones) ----------------------------
+  function setBtn(id, txt, on){ const b=document.getElementById(id); if(!b)return; b.textContent=txt; b.classList.toggle('on',!!on); }
+  function habilitarBotones(){
+    ['play','inicio','capas','playM','inicioM','capasM'].forEach(id=>{const b=document.getElementById(id); if(b)b.disabled=false;});
+    const volver=()=>{ pararTour(); if(home) irA(home.pos,home.look); cerrarMenu(); };
+    document.getElementById('play').onclick   = toggleTour;
+    document.getElementById('inicio').onclick = volver;
+    document.getElementById('capas').onclick  = toggleCapas;
+    document.getElementById('playM').onclick   = ()=>{ toggleTour(); cerrarMenu(); };
+    document.getElementById('inicioM').onclick = volver;
+    document.getElementById('capasM').onclick  = ()=>{ toggleCapas(); };
+  }
+
+  // --- Menu celular ---------------------------------------------------------
+  const panelM=document.getElementById('panelMovil');
+  function cerrarMenu(){ panelM.style.display='none'; }
+  document.getElementById('menuBtn').onclick = ()=>{ panelM.style.display = panelM.style.display==='flex'?'none':'flex'; };
+</script>
+</body>
+</html>
