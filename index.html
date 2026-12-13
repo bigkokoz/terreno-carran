@@ -131,14 +131,30 @@
   const splats = new GaussianSplats3D.DropInViewer({ sphericalHarmonicsDegree: shDeg, sharedMemoryForWorkers: false });
   scene.add(splats);
 
-  splats.addSplatScene('./' + file, { showLoadingUI:true, progressiveLoad:false })
-    .then(async () => {
-      await dibujarRuta(rutaF);
-      st.textContent = esMovil ? 'Listo. Toca ☰ para el recorrido.' : 'Listo. Camina con W A S D o aprieta ▶ Recorrido.';
-      if(!esMovil) habilitarCaminar();
-      habilitarBotones();
-    })
-    .catch(e => { st.textContent=''; err.style.display='flex'; err.textContent='No se pudo cargar el splat: '+e; });
+  // Descargamos el archivo nosotros (el navegador descomprime bien el gzip de GitHub)
+  // y le pasamos los bytes al visor como blob, indicando el formato a mano.
+  // Así funciona en cualquier hosting, comprima o no.
+  const fmt = /\.ksplat$/i.test(file) ? GaussianSplats3D.SceneFormat.KSplat
+            : /\.splat$/i.test(file)  ? GaussianSplats3D.SceneFormat.Splat
+            :                           GaussianSplats3D.SceneFormat.Ply;
+  (async () => {
+    st.textContent = 'Descargando escena…';
+    const resp = await fetch('./' + file);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const chunks = []; let rec = 0;
+    const reader = resp.body.getReader();
+    for (;;) { const {done,value} = await reader.read(); if (done) break;
+      chunks.push(value); rec += value.length;
+      st.textContent = 'Descargando escena… ' + (rec/1048576|0) + ' MB'; }
+    const url = URL.createObjectURL(new Blob(chunks));
+    st.textContent = 'Procesando…';
+    await splats.addSplatScene(url, { showLoadingUI:true, progressiveLoad:false, format: fmt });
+    URL.revokeObjectURL(url);
+    await dibujarRuta(rutaF);
+    st.textContent = esMovil ? 'Listo. Toca ☰ para el recorrido.' : 'Listo. Camina con W A S D o aprieta ▶ Recorrido.';
+    if (!esMovil) habilitarCaminar();
+    habilitarBotones();
+  })().catch(e => { st.textContent=''; err.style.display='flex'; err.textContent='No se pudo cargar el splat: '+e; });
 
   (function loop(){ requestAnimationFrame(loop); pasoTour(); controls.update(); renderer.render(scene, camera); })();
 
